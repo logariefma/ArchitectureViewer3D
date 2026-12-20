@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maket viewer AR/VR</title>
+<meta name="claude:search" content="Penampil model 3D bangunan untuk presentasi arsitektur ke klien. Model bisa diputar, dijelajahi dengan berjalan kaki, di-explode per lantai, dipotong, diukur, dan diberi catatan, lalu ditaruh di meja atau di lahan skala 1:1 lewat AR, atau dilihat di headset VR. Tampilan layar penuh dengan panel kontrol abu aluminium dan aksen oranye. Mirip penampil BIM atau maket digital.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--panel:light-dark(rgba(246,246,247,.94),rgba(28,29,32,.94));--ink:light-dark(#111214,#e9eaec);--mute:light-dark(#5d6168,#9ca1a9);--line:light-dark(#cfd2d6,#33363b);--acc:#ff4f00;--chip:light-dark(#dcdee1,#2a2c30)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 Geist,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+button,select,input{font:inherit;color:inherit}
+#app{position:fixed;inset:0;display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:56px minmax(0,1fr)}
+#bar{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 14px;border-bottom:1px solid var(--line);background:var(--panel)}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.brand b{font-weight:600;font-size:17px}
+#mname{color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.act{display:flex;gap:8px;flex:none}
+#view{position:relative;overflow:hidden;touch-action:none}
+#view canvas{display:block}
+#labels{position:absolute;left:0;top:56px;right:340px;bottom:0;pointer-events:none;overflow:hidden}
+.lbl{position:absolute;left:0;top:0;pointer-events:auto;white-space:nowrap;font-size:13px}
+.lbl.m{background:var(--acc);color:#fff;padding:2px 8px;border-radius:4px;font-weight:600}
+.lbl.n{display:flex;align-items:center;gap:6px;cursor:pointer}
+.lbl.n b{width:26px;height:26px;border-radius:50%;background:var(--acc);color:#fff;display:grid;place-items:center;font-size:13px;box-shadow:0 0 0 3px rgba(255,79,0,.25)}
+.lbl.n span{display:none;background:var(--panel);border:1px solid var(--line);padding:6px 10px;border-radius:6px;max-width:240px;white-space:normal}
+.lbl.n.open span,.lbl.n:hover span{display:block}
+#panel{grid-row:2;grid-column:2;background:var(--panel);border-left:1px solid var(--line);overflow-y:auto;padding:12px 14px 28px}
+#sheetBtn{display:none}
+.tabs{display:grid;grid-template-columns:1fr 1fr;background:var(--chip);border-radius:8px;padding:3px;margin-bottom:12px}
+.tabs button{border:0;background:none;padding:9px;border-radius:6px;font-weight:500;cursor:pointer;min-height:40px}
+.tabs button.on{background:var(--ink);color:var(--bg)}
+h3{font-size:13px;font-weight:600;margin:18px 0 8px;color:var(--mute)}
+.row{display:flex;flex-wrap:wrap;gap:6px}
+.btn,.act button{border:1px solid var(--line);background:var(--chip);padding:8px 12px;border-radius:7px;cursor:pointer;min-height:40px}
+.btn.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn.pri{background:var(--acc);color:#fff;border-color:var(--acc);font-weight:600}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn:focus-visible,.tabs button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.wide{width:100%}
+.rng{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 10px;margin:6px 0}
+.rng label{font-size:14px}.rng output{font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
+input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--acc);height:28px}
+select,input[type=number]{background:var(--chip);border:1px solid var(--line);border-radius:7px;padding:8px;min-height:40px;font-size:16px}
+.chk{display:flex;align-items:center;gap:8px;padding:5px 0;cursor:pointer}
+.chk input{width:20px;height:20px;accent-color:var(--acc)}
+.hint{font-size:13px;color:var(--mute);margin:6px 0}
+.steps{margin:6px 0 10px;padding-left:20px;font-size:14px}.steps li{margin:4px 0}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+.grid2 label{font-size:13px;color:var(--mute);display:grid;gap:4px}
+#dpad{position:absolute;left:16px;bottom:16px;display:grid;grid-template-columns:repeat(3,52px);gap:6px}
+#dpad button{height:52px;border-radius:10px;border:1px solid var(--line);background:var(--panel);font-size:20px;touch-action:none}
+#dpad .lv{grid-column:span 3;font-size:14px;height:40px}
+#dpad[hidden],[hidden]{display:none!important}
+#toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,20px);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:8px;max-width:min(560px,92vw);opacity:0;transition:.25s;pointer-events:none;z-index:20;font-size:14px}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+#loading{position:fixed;inset:56px 340px 0 0;display:grid;place-items:center;font-size:16px;color:var(--mute);pointer-events:none}
+#drop{position:fixed;inset:0;background:rgba(255,79,0,.18);border:3px dashed var(--acc);display:grid;place-items:center;font-size:22px;font-weight:600;z-index:30}
+#noteDlg{position:fixed;inset:0;background:rgba(0,0,0,.35);display:grid;place-items:center;z-index:25;padding:16px}
+#noteDlg form{background:var(--panel);border-radius:12px;padding:16px;width:min(420px,100%);display:grid;gap:10px}
+#noteDlg textarea{width:100%;min-height:90px;font:inherit;font-size:16px;padding:8px;border-radius:7px;border:1px solid var(--line);background:var(--chip)}
+.mv{position:fixed;right:0;bottom:0;width:2px;height:2px;opacity:0;pointer-events:none}
+/* AR overlay */
+#arOverlay{position:fixed;inset:0;z-index:40;pointer-events:none;color:#fff;font-size:15px}
+#arOverlay .ui{pointer-events:auto}
+#arTop{position:absolute;top:0;left:0;right:0;padding:max(12px,env(safe-area-inset-top)) 12px 12px;background:linear-gradient(rgba(0,0,0,.6),transparent);display:flex;gap:8px;align-items:flex-start}
+#arHint{flex:1;font-weight:500;text-shadow:0 1px 3px #000}
+#arBottom{position:absolute;left:0;right:0;bottom:0;padding:12px 12px max(14px,env(safe-area-inset-bottom));background:linear-gradient(transparent,rgba(0,0,0,.7));display:grid;gap:8px;max-height:56vh;overflow-y:auto}
+#arOverlay .btn{background:rgba(20,21,23,.82);color:#fff;border-color:rgba(255,255,255,.25)}
+#arOverlay .btn.pri{background:var(--acc)}
+#arOverlay .rng output{color:#ddd}
+#arInfo{font-size:13px}
+.nudge{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+#arOverlay:not(.placed) .after{display:none}
+#arOverlay[data-mode=table] .site,#arOverlay[data-mode=site] .table{display:none}
+@media(max-width:760px){
+  #app{grid-template-columns:minmax(0,1fr);grid-template-rows:52px minmax(0,1fr)}
+  #bar{padding:0 10px}.act button{padding:6px 10px}
+  #panel{position:fixed;left:0;right:0;bottom:0;max-height:46vh;border-left:0;border-top:1px solid var(--line);border-radius:14px 14px 0 0;z-index:10;padding-top:0}
+  #panel.min{max-height:56px;overflow:hidden}
+  #sheetBtn{display:block;width:100%;border:0;background:none;padding:10px 0 6px;cursor:pointer;position:sticky;top:0;background:var(--panel);z-index:1}
+  #sheetBtn::before{content:"";display:block;width:44px;height:5px;border-radius:3px;background:var(--line);margin:0 auto}
+  #labels{top:52px;right:0}
+  #loading{inset:52px 0 0 0}
+  #dpad{bottom:calc(46vh + 12px)}
+  #panel.min ~ #dpad{bottom:70px}
+}
+@media(prefers-reduced-motion:reduce){#toast{transition:none}}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="app">
+  <header id="bar">
+    <div class="brand">
+      <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><path d="M4 13 14 5l10 8v10H4z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M11 23v-6h6v6" fill="#ff4f00"/></svg>
+      <b>Maket</b><span id="mname">Rumah contoh</span>
+    </div>
+    <div class="act">
+      <button id="openBtn" type="button">Buka model</button>
+      <button id="shareBtn" type="button">Salin link</button>
+    </div>
+  </header>
+
+  <div id="view"></div>
+
+  <aside id="panel">
+    <button id="sheetBtn" type="button" aria-label="Buka atau tutup panel"></button>
+    <div class="tabs" role="tablist">
+      <button type="button" data-tab="present" class="on">Presentasi</button>
+      <button type="button" data-tab="site">Lahan 1:1</button>
+    </div>
+
+    <section data-for="present">
+      <h3>Lihat dari</h3>
+      <div class="row">
+        <button class="btn on" type="button" data-view="persp">Perspektif</button>
+        <button class="btn" type="button" data-view="front">Depan</button>
+        <button class="btn" type="button" data-view="side">Samping</button>
+        <button class="btn" type="button" data-view="top">Atas</button>
+        <button class="btn" type="button" data-view="walk">Jalan kaki</button>
+      </div>
+
+      <h3>Explode view</h3>
+      <div class="rng"><label for="explode">Pisahkan lantai</label><output data-out="explode">0%</output>
+        <input id="explode" type="range" min="0" max="100" value="0" data-bind="explode"></div>
+
+      <h3>Lantai dan bagian</h3>
+      <div id="parts"></div>
+      <p class="hint" id="partsHint"></p>
+
+      <h3>Potongan</h3>
+      <div class="rng"><label for="cutH">Potong horizontal</label><output data-out="cutH"></output>
+        <input id="cutH" type="range" min="0" max="100" value="100" data-bind="cutH"></div>
+      <div class="rng"><label for="cutZ">Potong dari depan</label><output data-out="cutZ"></output>
+        <input id="cutZ" type="range" min="0" max="100" value="100" data-bind="cutZ"></div>
+
+      <h3>Gaya tampilan</h3>
+      <div class="row">
+        <button class="btn on" type="button" data-style="real">Realistis</button>
+        <button class="btn" type="button" data-style="clay">Maket putih</button>
+        <button class="btn" type="button" data-style="line">Garis</button>
+      </div>
+      <div class="rng"><label for="opacity">Transparansi</label><output data-out="opacity">100%</output>
+        <input id="opacity" type="range" min="5" max="100" value="100" data-bind="opacity"></div>
+
+      <h3>Matahari dan bayangan</h3>
+      <div class="rng"><label for="hour">Jam</label><output id="hourOut">15.00</output>
+        <input id="hour" type="range" min="5.5" max="19" step="0.25" value="15"></div>
+      <div class="grid2">
+        <label>Bulan<select id="month">
+          <option value="1">Januari</option><option value="2">Februari</option><option value="3">Maret</option><option value="4">April</option><option value="5">Mei</option><option value="6">Juni</option><option value="7">Juli</option><option value="8">Agustus</option><option value="9">September</option><option value="10">Oktober</option><option value="11">November</option><option value="12">Desember</option>
+        </select></label>
+        <label>Lintang<input id="lat" type="number" step="0.1" value="-6.2"></label>
+      </div>
+      <div class="rng"><label for="north">Arah utara</label><output id="northOut">0°</output>
+        <input id="north" type="range" min="0" max="355" step="5" value="0"></div>
+      <p class="hint" id="sunInfo"></p>
+
+      <h3>Alat</h3>
+      <div class="row">
+        <button class="btn" type="button" id="measureBtn">Ukur jarak</button>
+        <button class="btn" type="button" id="noteBtn">Tambah catatan</button>
+        <button class="btn" type="button" id="clearBtn">Hapus ukuran</button>
+      </div>
+      <label class="chk"><input type="checkbox" id="gridChk" checked><span>Grid lantai 1 m</span></label>
+
+      <h3>AR dan VR</h3>
+      <div class="row">
+        <button class="btn pri" type="button" id="arTableBtn">Taruh di meja (AR)</button>
+        <button class="btn" type="button" id="vrBtn">Masuk VR</button>
+      </div>
+      <div id="iosBox" hidden>
+        <p class="hint">iPhone/iPad: dua langkah, siapkan dulu lalu buka.</p>
+        <div class="row"><button class="btn" type="button" id="iosPrep">Siapkan AR iPhone</button><button class="btn pri" type="button" id="iosOpen" disabled>Buka AR iPhone</button></div>
+      </div>
+    </section>
+
+    <section data-for="site" hidden>
+      <p class="hint">Taruh bangunan skala 1:1 di lahan kosong untuk preview, atau cek progres pembangunan terhadap desain.</p>
+      <ol class="steps">
+        <li>Pilih sisi bangunan yang akan dicocokkan, misalnya sisi depan.</li>
+        <li>Berdiri menghadap sisi itu, buka AR, lalu tap sudut kiri (A) dan sudut kanan (B) di lahan atau patok.</li>
+        <li>Model dikunci ke dua titik itu. Geser dan putar halus bila perlu.</li>
+        <li>Pakai transparansi, gaya garis, dan potong ketinggian untuk membandingkan dengan bangunan yang sedang dikerjakan.</li>
+      </ol>
+      <div class="grid2">
+        <label>Cara menaruh<select id="siteMethod"><option value="two">Dua titik sudut (akurat)</option><option value="quick">Satu tap (cepat)</option></select></label>
+        <label>Sisi acuan<select id="edge"><option value="front">Depan</option><option value="back">Belakang</option><option value="left">Kiri</option><option value="right">Kanan</option></select></label>
+      </div>
+      <p class="hint" id="refInfo"></p>
+      <h3>Tampilan di lahan</h3>
+      <div class="row">
+        <button class="btn on" type="button" data-style="real">Realistis</button>
+        <button class="btn" type="button" data-style="clay">Maket putih</button>
+        <button class="btn" type="button" data-style="line">Garis</button>
+      </div>
+      <div class="rng"><label for="opacity2">Transparansi</label><output data-out="opacity">100%</output>
+        <input id="opacity2" type="range" min="5" max="100" value="100" data-bind="opacity"></div>
+      <div class="rng"><label for="cutH2">Tampilkan sampai ketinggian</label><output data-out="cutH"></output>
+        <input id="cutH2" type="range" min="0" max="100" value="100" data-bind="cutH"></div>
+      <p class="hint">Tip cek progres: pilih Garis dengan transparansi rendah, lalu turunkan ketinggian sampai setara tahap pekerjaan, misalnya hanya lantai 1.</p>
+      <button class="btn pri wide" type="button" id="arSiteBtn">Mulai AR di lahan</button>
+    </section>
+
+    <h3>Model</h3>
+    <p class="hint">Ukuran: <span id="dims"></span></p>
+    <div class="grid2">
+      <label>Satuan file<select id="units"><option value="m">Meter</option><option value="cm">Sentimeter</option><option value="mm">Milimeter</option><option value="in">Inci</option><option value="ft">Kaki</option></select></label>
+      <label>Contoh<button class="btn" type="button" id="demoBtn">Rumah contoh</button></label>
+    </div>
+    <p class="hint">Buka file .glb dari komputer atau HP, atau seret file ke layar. File hanya dibuka di perangkat ini, tidak diunggah.</p>
+    <p class="hint" id="xrInfo">Memeriksa dukungan AR/VR…</p>
+  </aside>
+
+  <div id="dpad" hidden>
+    <span></span><button type="button" data-pad="1,0" aria-label="Maju">▲</button><span></span>
+    <button type="button" data-pad="0,-1" aria-label="Kiri">◀</button><button type="button" data-pad="-1,0" aria-label="Mundur">▼</button><button type="button" data-pad="0,1" aria-label="Kanan">▶</button>
+    <button type="button" class="lv" id="lvlUp">Naik lantai</button>
+    <button type="button" class="lv" id="lvlDn">Turun lantai</button>
+  </div>
+</div>
+<div id="labels"></div>
+<div id="loading">Memuat tampilan 3D…</div>
+<div id="toast" role="status"></div>
+<div id="drop" hidden>Lepas file .glb di sini</div>
+<div id="noteDlg" hidden>
+  <form id="noteForm">
+    <b>Catatan baru</b>
+    <textarea id="noteText" placeholder="Misalnya: plafon gypsum, tinggi 3,2 m"></textarea>
+    <p class="hint">Catatan ini disimpan di perangkat ini saja. Untuk catatan yang ikut terkirim ke klien, beri nama objek CATATAN_... di file model.</p>
+    <div class="row"><button class="btn pri" type="button" id="noteSave">Simpan</button><button class="btn" type="button" id="noteCancel">Batal</button></div>
+  </form>
+</div>
+<input type="file" id="file" accept=".glb,.gltf,.bin,.png,.jpg,.jpeg,.webp,.ktx2" multiple hidden>
+
+<div id="arOverlay" hidden>
+  <div id="arTop">
+    <div id="arHint"></div>
+    <button class="btn ui" type="button" id="arExit">Keluar</button>
+  </div>
+  <div id="arBottom" class="ui">
+    <div id="arInfo"></div>
+    <div class="row after">
+      <button class="btn" type="button" id="arReplace">Taruh ulang</button>
+      <button class="btn table" type="button" id="arRotL">Putar ⟲</button>
+      <button class="btn table" type="button" id="arRotR">Putar ⟳</button>
+      <select class="table" id="arScale" aria-label="Skala maket"><option value="20">1:20</option><option value="50" selected>1:50</option><option value="100">1:100</option><option value="200">1:200</option></select>
+    </div>
+    <div class="table">
+      <div class="rng"><label for="arExplode">Explode</label><output data-out="explode"></output><input id="arExplode" type="range" min="0" max="100" value="0" data-bind="explode"></div>
+      <div class="rng"><label for="arCut">Potong</label><output data-out="cutH"></output><input id="arCut" type="range" min="0" max="100" value="100" data-bind="cutH"></div>
+    </div>
+    <div class="site after">
+      <div class="row">
+        <button class="btn" type="button" data-style="real">Realistis</button>
+        <button class="btn" type="button" data-style="clay">Putih</button>
+        <button class="btn" type="button" data-style="line">Garis</button>
+      </div>
+      <div class="rng"><label for="arOp">Transparansi</label><output data-out="opacity"></output><input id="arOp" type="range" min="5" max="100" value="100" data-bind="opacity"></div>
+      <div class="rng"><label for="arCut2">Sampai ketinggian</label><output data-out="cutH"></output><input id="arCut2" type="range" min="0" max="100" value="100" data-bind="cutH"></div>
+      <div class="nudge">
+        <button class="btn" type="button" id="nL">◀ Geser</button>
+        <button class="btn" type="button" id="nF">▲ Menjauh</button>
+        <button class="btn" type="button" id="nB">▼ Mendekat</button>
+        <button class="btn" type="button" id="nR">Geser ▶</button>
+        <button class="btn" type="button" id="nRotL">Putar ⟲ 0,5°</button>
+        <button class="btn" type="button" id="nRotR">Putar ⟳ 0,5°</button>
+        <button class="btn" type="button" id="nUp">Naik 5 cm</button>
+        <button class="btn" type="button" id="nDn">Turun 5 cm</button>
+      </div>
+      <button class="btn" type="button" id="arStep">Langkah 5 cm</button>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="./app.js"></script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
