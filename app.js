@@ -5,7 +5,7 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildDemoHouse } from './house.js';
-import { UNITS, guessUnits, findParts, prettyName, sunDirection, edgeCorners, yawFromTo, alignTransform, NOTE_RE } from './core.js';
+import { UNITS, guessUnits, findParts, meshBox, prettyName, sunDirection, edgeCorners, yawFromTo, alignTransform, NOTE_RE } from './core.js';
 
 {
 const THREE_VER = '0.170.0';
@@ -31,6 +31,12 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.localClippingEnabled = true;
 renderer.xr.enabled = true;
 view.appendChild(renderer.domElement);
+renderer.domElement.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  toast('Tampilan 3D berhenti karena memori grafis perangkat habis. Coba model yang lebih kecil, lalu muat ulang halaman.', 15000);
+});
+addEventListener('error', (e) => { if (e.message) toast('Terjadi error: ' + e.message, 9000); });
+addEventListener('unhandledrejection', (e) => toast('Terjadi error: ' + (e.reason?.message || e.reason), 9000));
 
 const scene = new THREE.Scene();
 const DAY_BG = new THREE.Color(0xe9eaec), NIGHT_BG = new THREE.Color(0x1b1f27);
@@ -146,16 +152,24 @@ function setModel(obj, name) {
   if (model) { holder.remove(model); disposeTree(model); }
   transCache.forEach((m) => { m.dispose(); tracked.delete(m); });
   transCache.clear();
-  clearMeasures(); clearNotes();
+  clearMeasures(); clearNotes(); exitWalk();
+  // Model baru mulai tanpa potongan dan explode
+  S.cutH = 1; S.cutZ = 1; syncInputs('cutH', 1); syncInputs('cutZ', 1); syncInputs('explode', 0);
   model = obj; modelName = name || 'Model';
   $('mname').textContent = modelName;
   model.traverse((o) => {
-    if (o.isMesh) { o.castShadow = o.receiveShadow = true; o.userData.baseMat = o.material; }
+    if (o.isMesh) {
+      o.castShadow = o.receiveShadow = true;
+      o.frustumCulled = true;
+      // Material yang tak terlihat dari belakang sering membuat model "hilang" bila normal terbalik
+      [].concat(o.material).forEach((m) => { if (m && m.side === THREE.FrontSide) m.side = THREE.DoubleSide; });
+      o.userData.baseMat = o.material;
+    }
   });
   holder.add(model);
   if (!S.unitsForced) {
     holder.scale.setScalar(1); holder.position.set(0, 0, 0); holder.updateMatrixWorld(true);
-    const raw = new THREE.Box3().setFromObject(model).getSize(new V3());
+    const raw = meshBox(model).getSize(new V3());
     S.units = guessUnits(Math.max(raw.x, raw.y, raw.z));
     $('units').value = S.units;
   }
@@ -176,11 +190,11 @@ function applyUnits(frame) {
   resetStage();
   holder.scale.setScalar(UNITS[S.units]); holder.position.set(0, 0, 0); holder.updateMatrixWorld(true);
   parts = findParts(model);
-  // Batas bangunan saja (tanpa tapak/lahan), dipakai untuk pemusatan, potongan dan sudut acuan.
+  // Batas bangunan = semua mesh kecuali tapak/lahan; dipakai untuk pemusatan, kamera, potongan dan sudut acuan.
+  const siteNodes = parts.filter((p) => p.static).map((p) => p.node);
   const bld = () => {
-    const bb = new THREE.Box3();
-    parts.filter((p) => !p.static).forEach((p) => bb.union(new THREE.Box3().setFromObject(p.node)));
-    if (bb.isEmpty()) bb.setFromObject(holder);
+    let bb = meshBox(holder, siteNodes);
+    if (bb.isEmpty()) bb = meshBox(holder);
     if (bb.isEmpty()) bb.set(new V3(-1, 0, -1), new V3(1, 1, 1));
     return bb;
   };
@@ -194,10 +208,10 @@ function applyUnits(frame) {
   const low = parts.filter((p) => !p.static && p.kind !== 'base').sort((p, q) => p.idx - q.idx)[0];
   refBox.makeEmpty();
   if (refNode) refBox.setFromObject(refNode);
-  else if (low && parts.filter((p) => !p.static).length > 1) refBox.setFromObject(low.node);
+  else if (low && parts.filter((p) => !p.static).length > 1) refBox.copy(meshBox(low.node));
   if (refBox.isEmpty()) refBox.copy(box);
   const rs = refBox.getSize(new V3());
-  $('refInfo').textContent = `Sudut acuan diambil dari ${refNode ? 'objek ' + refNode.name : low ? low.label : 'seluruh bangunan'}: ${rs.x.toFixed(2)} m (depan/belakang) × ${rs.z.toFixed(2)} m (kiri/kanan).`;
+  $('refInfo').textContent = `Sudut acuan diambil dari ${refNode ? 'objek ' + refNode.name : low && parts.length > 1 ? low.label : 'seluruh bangunan'}: ${rs.x.toFixed(2)} m (depan/belakang) × ${rs.z.toFixed(2)} m (kiri/kanan).`;
   for (const p of parts) {
     p.base = p.node.position.clone();
     const par = p.node.parent;
@@ -206,64 +220,157 @@ function applyUnits(frame) {
   }
   const moving = parts.filter((p) => !p.static).length;
   const size = box.getSize(new V3());
-  gap = Math.max(1.5, (size.y / Math.max(1, moving)) * 0.9);
+  const md = Math.max(size.x, size.y, size.z, 0.01);
+  gap = Math.max(md * 0.05, (size.y / Math.max(1, moving)) * 0.9);
   const s = Math.max(size.x, size.z) * 1.6;
   shadowCatcher.scale.set(s, s, 1);
+  // Lantai dasar, grid dan kamera menyesuaikan ukuran model
+  ground.scale.setScalar(Math.max(1, (md * 20) / 600));
+  grid.scale.setScalar(md > 150 ? md / 40 : 1);
+  camera.near = Math.max(0.005, md / 4000); camera.far = Math.max(3000, md * 60); camera.updateProjectionMatrix();
+  controls.maxDistance = md * 25; controls.minDistance = md / 200;
   buildPartsUI();
   $('dims').textContent = `${size.x.toFixed(2)} × ${size.z.toFixed(2)} m, tinggi ${size.y.toFixed(2)} m`;
   sunDirty = true;
+  updateReadouts();
   if (frame) setView('persp', true);
 }
 
-const gltfLoader = new GLTFLoader();
-try {
-  const draco = new DRACOLoader();
-  draco.setDecoderPath(`https://cdn.jsdelivr.net/npm/three@${THREE_VER}/examples/jsm/libs/draco/gltf/`);
-  gltfLoader.setDRACOLoader(draco);
-} catch { /* Draco opsional */ }
-
-function onGLTF(gltf, name) {
-  const root = gltf.scene || gltf.scenes?.[0];
-  if (!root) throw new Error('File tidak berisi scene 3D');
-  setModel(root, name);
-  hideLoading();
-  toast('Model dimuat: ' + name);
+const DRACO_PATH = `https://cdn.jsdelivr.net/npm/three@${THREE_VER}/examples/jsm/libs/draco/gltf/`;
+const BASIS_PATH = `https://cdn.jsdelivr.net/npm/three@${THREE_VER}/examples/jsm/libs/basis/`;
+const draco = new DRACOLoader().setDecoderPath(DRACO_PATH);
+let ktx2 = null, meshopt = null;
+async function makeGLTFLoader(mgr) {
+  const l = new GLTFLoader(mgr);
+  l.setDRACOLoader(draco);
+  try { if (!meshopt) meshopt = (await import('three/addons/libs/meshopt_decoder.module.js')).MeshoptDecoder; l.setMeshoptDecoder(meshopt); } catch (e) { console.warn('Meshopt tidak tersedia', e); }
+  try {
+    if (!ktx2) { const { KTX2Loader } = await import('three/addons/loaders/KTX2Loader.js'); ktx2 = new KTX2Loader().setTranscoderPath(BASIS_PATH).detectSupport(renderer); }
+    l.setKTX2Loader(ktx2);
+  } catch (e) { console.warn('KTX2 tidak tersedia', e); }
+  return l;
 }
-function loadError(e) {
+
+const UNIT_NAME = { m: 'meter', cm: 'sentimeter', mm: 'milimeter', in: 'inci', ft: 'kaki' };
+function finishLoad(root, name, fileMB) {
+  if (!root) throw new Error('file tidak berisi scene 3D.');
+  let meshes = 0, tris = 0;
+  root.traverse((o) => {
+    if (o.isMesh && o.geometry?.attributes?.position) {
+      meshes++;
+      const g = o.geometry, n = g.index ? g.index.count : g.attributes.position.count;
+      tris += (n / 3) * (o.isInstancedMesh ? o.count : 1);
+    }
+  });
+  if (!meshes) throw new Error('file terbuka, tetapi tidak berisi objek 3D (mesh). Pastikan saat ekspor objeknya ikut terpilih.');
+  if (meshBox(root).isEmpty()) throw new Error('koordinat objek di file ini tidak valid.');
+  const prev = model;
+  try { setModel(root, name); }
+  catch (e) { if (prev && prev !== root) { try { setModel(buildDemoHouse(), 'Rumah contoh'); } catch { /* abaikan */ } } throw e; }
   hideLoading();
+  const size = box.getSize(new V3()), md = Math.max(size.x, size.y, size.z);
+  $('modelStat').textContent = `${meshes.toLocaleString('id-ID')} objek, ${Math.round(tris).toLocaleString('id-ID')} segitiga${fileMB ? ', ' + fileMB.toFixed(1) + ' MB' : ''}. Satuan dianggap ${UNIT_NAME[S.units]}.`;
+  let msg = `Model dimuat: ${name}, ${size.x.toFixed(1)} × ${size.z.toFixed(1)} m, tinggi ${size.y.toFixed(1)} m (satuan dianggap ${UNIT_NAME[S.units]}).`;
+  if (md < 1 || md > 500) msg += ' Ukuran ini tampak janggal. Ganti "Satuan file" di panel bila perlu.';
+  toast(msg, 9000);
+  if (matchMedia('(max-width: 760px)').matches) $('panel').classList.add('min');
+}
+
+function loadError(e) {
+  hideLoading(); stopWatchdog();
   console.error(e);
   const msg = String(e?.message || e);
-  toast(/draco/i.test(msg) ? 'Model memakai kompresi Draco yang tidak bisa dibuka di halaman ini. Ekspor ulang tanpa Draco.' : 'Gagal membuka model: ' + msg, 7000);
+  let text;
+  if (/draco/i.test(msg)) text = 'Model ini memakai kompresi Draco.' + (inFrame ? ' Kompresi ini hanya bisa dibuka di versi GitHub Pages, bukan di halaman Claude.' : ' Dekoder Draco gagal dimuat; cek koneksi internet atau ekspor ulang tanpa Draco.');
+  else if (/ktx2|basis/i.test(msg)) text = 'Model ini memakai tekstur KTX2.' + (inFrame ? ' Buka di versi GitHub Pages, atau ekspor ulang dengan tekstur JPG/PNG.' : ' Ekspor ulang dengan tekstur JPG/PNG.');
+  else if (/meshopt/i.test(msg)) text = 'Model ini memakai kompresi Meshopt yang gagal dibuka. Ekspor ulang tanpa kompresi.';
+  else if (/fetch|load|404|network|Failed to/i.test(msg)) text = 'File pendukung model tidak ditemukan (.bin atau tekstur). Pilih semua file sekaligus, atau ekspor sebagai satu file .glb. Detail: ' + msg;
+  else text = 'Gagal membuka model: ' + msg;
+  toast(text, 12000);
+  $('modelStat').textContent = text;
+}
+
+let watchT = 0;
+function startWatchdog() { clearTimeout(watchT); watchT = setTimeout(() => { if (!$('loading').hidden) showLoading('Masih memproses… Bila tidak berubah, file mungkin terlalu besar untuk perangkat ini atau memakai format yang tidak didukung.'); }, 45000); }
+function stopWatchdog() { clearTimeout(watchT); }
+
+// Kenali format dari isi file, bukan nama (di Android nama/ekstensi file kadang tidak lengkap).
+async function sniff(file) {
+  const head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+  const txt = new TextDecoder('latin1').decode(head);
+  const t = txt.replace(/^\uFEFF/, '').trimStart();
+  if (txt.startsWith('glTF')) return 'glb';
+  if (txt.startsWith('Kaydara FBX') || t.startsWith('; FBX')) return 'fbx';
+  if (t.startsWith('{')) return 'gltf';
+  if (txt.startsWith('PK')) return 'zip';
+  if (/\.skp$/i.test(file.name)) return 'skp';
+  if (/\.(rvt|rfa|3dm|blend|dwg|ifc|max|pln)$/i.test(file.name)) return 'native';
+  if (/\.(png|jpe?g|webp|ktx2|bin)$/i.test(file.name)) return 'asset';
+  if (/\.obj$/i.test(file.name) || /^(#|v |vn |vt |o |g |mtllib |usemtl )/m.test(t)) return 'obj';
+  if (/\.mtl$/i.test(file.name)) return 'asset';
+  return 'unknown';
 }
 
 async function loadFiles(fileList) {
-  const files = [...fileList];
-  const main = files.find((f) => /\.glb$/i.test(f.name)) || files.find((f) => /\.gltf$/i.test(f.name));
-  if (!main) { toast('Pilih file .glb (atau .gltf beserta file pendukungnya).'); return; }
-  showLoading('Membuka ' + main.name + '…');
-  const name = main.name.replace(/\.(glb|gltf)$/i, '');
+  const files = [...fileList];           // salin dulu, sebelum input direset
+  if (!files.length) return;
+  S.unitsForced = false;
+  showLoading('Membaca file…');
+  let kinds;
+  try { kinds = await Promise.all(files.map(sniff)); } catch (e) { return loadError(e); }
+  const order = ['glb', 'gltf', 'fbx', 'obj'];
+  let i = -1;
+  for (const k of order) { i = kinds.indexOf(k); if (i >= 0) break; }
+  if (i < 0) {
+    hideLoading();
+    const k = kinds[0], f = files[0].name;
+    const why = k === 'skp' ? 'File SketchUp (.skp) tidak bisa dibuka langsung. Ekspor dulu ke .glb.'
+      : k === 'native' ? `File "${f}" adalah file asli software (bukan file 3D umum). Ekspor dulu ke .glb.`
+      : k === 'zip' ? 'Ini file .zip. Ekstrak dulu, lalu pilih file .glb atau .gltf di dalamnya.'
+      : `File "${f}" bukan GLB, glTF, FBX, atau OBJ.`;
+    toast(why, 10000); $('modelStat').textContent = why;
+    return;
+  }
+  const main = files[i], kind = kinds[i], mb = main.size / 1048576;
+  const name = main.name.replace(/\.[a-z0-9]{2,5}$/i, '') || 'Model';
+  showLoading(`Membuka ${main.name} (${mb.toFixed(1)} MB)…`);
+  if (mb > 80) toast(`File besar (${mb.toFixed(0)} MB). HP bisa kehabisan memori; kecilkan model bila gagal.`, 8000);
+  startWatchdog();
+  const urls = {};
+  files.forEach((f) => (urls[f.name] = URL.createObjectURL(f)));
+  const mgr = new THREE.LoadingManager();
+  mgr.setURLModifier((u) => { const base = decodeURIComponent(u.split(/[\\/]/).pop().split('?')[0]); return urls[base] || u; });
   try {
-    if (files.length === 1) {
-      const buf = await main.arrayBuffer();
-      gltfLoader.parse(buf, '', (g) => { try { onGLTF(g, name); } catch (e) { loadError(e); } }, loadError);
+    let root;
+    if (kind === 'glb' || kind === 'gltf') {
+      const loader = await makeGLTFLoader(mgr);
+      const gltf = kind === 'glb' ? await loader.parseAsync(await main.arrayBuffer(), '') : await loader.loadAsync(urls[main.name]);
+      root = gltf.scene || gltf.scenes?.[0];
+    } else if (kind === 'fbx') {
+      const { FBXLoader } = await import('three/addons/loaders/FBXLoader.js');
+      root = new FBXLoader(mgr).parse(await main.arrayBuffer(), '');
     } else {
-      const urls = {};
-      files.forEach((f) => (urls[f.name] = URL.createObjectURL(f)));
-      const mgr = new THREE.LoadingManager();
-      mgr.setURLModifier((u) => { const base = decodeURIComponent(u.split(/[\\/]/).pop()); return urls[base] || u; });
-      const loader = new GLTFLoader(mgr);
-      if (gltfLoader.dracoLoader) loader.setDRACOLoader(gltfLoader.dracoLoader);
-      loader.load(urls[main.name], (g) => { try { onGLTF(g, name); } catch (e) { loadError(e); } }, undefined, loadError);
+      const { OBJLoader } = await import('three/addons/loaders/OBJLoader.js');
+      root = new OBJLoader(mgr).parse(await main.text());
     }
+    finishLoad(root, name, mb);
   } catch (e) { loadError(e); }
+  finally { stopWatchdog(); }
 }
 
-function loadFromURL(url) {
+async function loadFromURL(url) {
   showLoading('Memuat model…');
+  startWatchdog();
   const name = decodeURIComponent(url.split('/').pop().split('?')[0]).replace(/\.(glb|gltf)$/i, '');
-  gltfLoader.load(url, (g) => { try { onGLTF(g, name); } catch (e) { loadError(e); } },
-    (ev) => { if (ev.total) showLoading(`Memuat model… ${Math.round(ev.loaded / ev.total * 100)}%`); else showLoading(`Memuat model… ${(ev.loaded / 1048576).toFixed(1)} MB`); },
-    loadError);
+  try {
+    const loader = await makeGLTFLoader();
+    const gltf = await loader.loadAsync(url, (ev) => {
+      if (ev.total) showLoading(`Memuat model… ${Math.round(ev.loaded / ev.total * 100)}%`);
+      else showLoading(`Memuat model… ${(ev.loaded / 1048576).toFixed(1)} MB`);
+    });
+    finishLoad(gltf.scene || gltf.scenes?.[0], name);
+  } catch (e) { loadError(e); }
+  finally { stopWatchdog(); }
 }
 
 // ---------- Explode & parts ----------

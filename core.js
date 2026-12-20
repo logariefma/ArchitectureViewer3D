@@ -11,12 +11,14 @@ export function guessUnits(maxDim) {
 }
 
 // Konvensi nama bagian untuk explode view. Urutan = posisi tumpukan dari bawah.
+// Nama harus DIAWALI kata kunci (boleh didahului nomor/tanda), supaya mesh seperti "penutup_atap" tidak ikut terdeteksi.
+const P = '^[\\d\\s_.\\-]*';
 const RULES = [
-  { re: /(tapak|site|lahan|landscape|halaman|terrain|kontur)/i, kind: 'site', label: () => 'Tapak / lahan' },
-  { re: /(pondasi|fondasi|foundation|basement|sloof|plinth)/i, kind: 'base', order: 0, label: () => 'Pondasi' },
-  { re: /(mezanin|mezzanine)/i, kind: 'floor', order: 15, label: () => 'Mezanin' },
-  { re: /(?:lantai|floor|level|lvl|storey|story|lt)[\s_.\-]*(\d+)/i, kind: 'floor', order: (m) => Number(m[1]) * 10, label: (m) => 'Lantai ' + Number(m[1]) },
-  { re: /(atap|roof|dak|attic)/i, kind: 'roof', order: 1000, label: () => 'Atap' },
+  { re: new RegExp(P + '(tapak|site|lahan|landscape|halaman|terrain|kontur|topo)(?![a-z])', 'i'), kind: 'site', label: () => 'Tapak / lahan' },
+  { re: new RegExp(P + '(pondasi|fondasi|foundation|basement|sloof|plinth)(?![a-z])', 'i'), kind: 'base', order: 0, label: () => 'Pondasi' },
+  { re: new RegExp(P + '(mezanin|mezzanine)(?![a-z])', 'i'), kind: 'floor', order: 15, label: () => 'Mezanin' },
+  { re: new RegExp(P + '(?:lantai|floor|level|lvl|storey|story|lt)[\\s_.\\-]*(\\d+)(?!\\d)', 'i'), kind: 'floor', order: (m) => Number(m[1]) * 10, label: (m) => 'Lantai ' + Number(m[1]) },
+  { re: new RegExp(P + '(atap|roof|dak|attic)(?![a-z])', 'i'), kind: 'roof', order: 1000, label: () => 'Atap' },
 ];
 
 export const NOTE_RE = /^(catatan|note|info)[\s_:\-]+(.+)$/i;
@@ -39,6 +41,24 @@ function centerY(node) {
   return b.isEmpty() ? 0 : (b.min.y + b.max.y) / 2;
 }
 
+// Batas semua mesh, kecuali yang ada di bawah node dalam `skip`. Nilai tak hingga/NaN diabaikan.
+export function meshBox(root, skip = []) {
+  const bb = new THREE.Box3(), tmp = new THREE.Box3();
+  root.updateMatrixWorld(true);
+  const skipSet = new Set(skip);
+  const walk = (o) => {
+    if (skipSet.has(o)) return;
+    if (o.isMesh && o.geometry?.attributes?.position) {
+      tmp.makeEmpty().expandByObject(o, false);
+      if (!tmp.isEmpty() && [tmp.min.x, tmp.min.y, tmp.min.z, tmp.max.x, tmp.max.y, tmp.max.z].every(Number.isFinite)) bb.union(tmp);
+      return; // anak mesh (mis. garis tepi) tidak dihitung
+    }
+    for (const c of o.children) walk(c);
+  };
+  walk(root);
+  return bb;
+}
+
 // Cari bagian bangunan (lantai, atap, dst). Hasil: [{node,label,kind,order,static,idx}]
 export function findParts(root) {
   root.updateMatrixWorld(true);
@@ -51,7 +71,17 @@ export function findParts(root) {
     if (d < 5) for (const c of n.children) queue.push({ n: c, d: d + 1 });
   }
   let parts;
-  if (found.filter((p) => p.kind !== 'site').length >= 2) {
+  const named = found.filter((p) => p.kind !== 'site');
+  let trust = named.length >= 2;
+  if (trust) {
+    // Pastikan bagian bernama mencakup sebagian besar bangunan; kalau tidak, pakai urutan otomatis.
+    const all = meshBox(root, found.filter((p) => p.kind === 'site').map((p) => p.node));
+    const nb = new THREE.Box3(); named.forEach((p) => nb.union(meshBox(p.node)));
+    const d0 = all.isEmpty() ? 0 : all.getSize(new THREE.Vector3()).length();
+    const d1 = nb.isEmpty() ? 0 : nb.getSize(new THREE.Vector3()).length();
+    if (d0 > 0 && d1 < d0 * 0.6) trust = false;
+  }
+  if (trust) {
     parts = found;
     parts.forEach((p) => (p.cy = centerY(p.node)));
     parts.sort((a, b) => (a.kind === 'site') - (b.kind === 'site') || a.order - b.order || a.cy - b.cy);
@@ -59,10 +89,12 @@ export function findParts(root) {
     // Cadangan: turun ke node pertama yang punya >1 anak, urutkan anaknya dari bawah ke atas.
     let n = root;
     while (n.children.length === 1 && n.children[0].children.length) n = n.children[0];
-    const kids = n.children.filter((c) => !NOTE_RE.test(c.name || ''));
+    let kids = n.children.filter((c) => !NOTE_RE.test(c.name || ''));
+    if (kids.length > 12) kids = [n]; // terlalu banyak objek lepas: anggap satu bagian
     parts = kids.map((c, i) => {
       const r = matchRule(c.name);
-      return { node: c, kind: r?.kind || 'auto', label: r?.label || prettyName(c.name) || 'Bagian ' + (i + 1), order: 0, cy: centerY(c) };
+      const label = c === n ? 'Seluruh model' : (r?.label || prettyName(c.name) || 'Bagian ' + (i + 1));
+      return { node: c, kind: r?.kind || 'auto', label, order: 0, cy: centerY(c) };
     });
     parts.sort((a, b) => (a.kind === 'site') - (b.kind === 'site') || a.cy - b.cy);
     parts.forEach((p, i) => (p.order = i));

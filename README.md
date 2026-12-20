@@ -77,6 +77,9 @@ Arah depan bangunan = sumbu +Z glTF (di Blender: -Y). Sisi acuan di mode lahan b
 - **Blender**: File > Export > glTF 2.0 (.glb), centang +Y Up dan Apply Modifiers. Collection jadi grup.
 - **Revit / ArchiCAD**: bila tidak ada ekspor glTF bawaan atau plugin, ekspor FBX/OBJ/IFC lalu buka di Blender dan ekspor .glb.
 
+Format yang bisa dibuka: .glb (disarankan), .gltf (pilih semua file pendukungnya sekaligus), .fbx, .obj.
+Bila model tidak tampil: cek pesan di panel (jumlah objek, ukuran, satuan). Viewer otomatis memusatkan model, menebak satuan, dan menampilkan sisi belakang permukaan (normal terbalik dari SketchUp).
+
 Tips ukuran: usahakan di bawah 30–50 MB untuk HP. Kurangi poligon (furnitur, vegetasi), kecilkan tekstur ke 1–2K. Kompresi Draco didukung di versi hosting.
 
 ## Batasan AR lahan 1:1

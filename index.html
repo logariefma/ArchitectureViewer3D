@@ -91,6 +91,12 @@ select,input[type=number]{background:var(--chip);border:1px solid var(--line);bo
 }
 @media(prefers-reduced-motion:reduce){#toast{transition:none}}
 </style>
+<script>
+addEventListener('error', function (e) {
+  var t = e.target, l = document.getElementById('loading');
+  if (t && t.tagName === 'SCRIPT' && l) { l.hidden = false; l.textContent = 'Gagal memuat pustaka 3D (' + (t.src || 'skrip') + '). Cek koneksi internet lalu muat ulang.'; }
+}, true);
+</script>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
 </script>
@@ -211,11 +217,12 @@ select,input[type=number]{background:var(--chip);border:1px solid var(--line);bo
 
     <h3>Model</h3>
     <p class="hint">Ukuran: <span id="dims"></span></p>
+    <p class="hint" id="modelStat"></p>
     <div class="grid2">
       <label>Satuan file<select id="units"><option value="m">Meter</option><option value="cm">Sentimeter</option><option value="mm">Milimeter</option><option value="in">Inci</option><option value="ft">Kaki</option></select></label>
       <label>Contoh<button class="btn" type="button" id="demoBtn">Rumah contoh</button></label>
     </div>
-    <p class="hint">Buka file .glb dari komputer atau HP, atau seret file ke layar. File hanya dibuka di perangkat ini, tidak diunggah.</p>
+    <p class="hint">Buka file .glb (juga bisa .gltf, .fbx, .obj) dari komputer atau HP, atau seret file ke layar. File hanya dibuka di perangkat ini, tidak diunggah.</p>
     <p class="hint" id="xrInfo">Memeriksa dukungan AR/VR…</p>
   </aside>
 
@@ -238,7 +245,7 @@ select,input[type=number]{background:var(--chip);border:1px solid var(--line);bo
     <div class="row"><button class="btn pri" type="button" id="noteSave">Simpan</button><button class="btn" type="button" id="noteCancel">Batal</button></div>
   </form>
 </div>
-<input type="file" id="file" accept=".glb,.gltf,.bin,.png,.jpg,.jpeg,.webp,.ktx2" multiple hidden>
+<input type="file" id="file" multiple hidden>
 
 <div id="arOverlay" hidden>
   <div id="arTop">
