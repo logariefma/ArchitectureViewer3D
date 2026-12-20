@@ -49,7 +49,7 @@ export function meshBox(root, skip = []) {
   const walk = (o) => {
     if (skipSet.has(o)) return;
     if (o.isMesh && o.geometry?.attributes?.position) {
-      tmp.makeEmpty().expandByObject(o, false);
+      tmp.makeEmpty().expandByObject(o, !o.isInstancedMesh && !o.isSkinnedMesh); // presisi: kotak cepat bisa membengkak pada geometri terkuantisasi
       if (!tmp.isEmpty() && [tmp.min.x, tmp.min.y, tmp.min.z, tmp.max.x, tmp.max.y, tmp.max.z].every(Number.isFinite)) bb.union(tmp);
       return; // anak mesh (mis. garis tepi) tidak dihitung
     }

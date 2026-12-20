@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildDemoHouse } from './house.js';
 import { UNITS, guessUnits, findParts, meshBox, prettyName, sunDirection, edgeCorners, yawFromTo, alignTransform, NOTE_RE } from './core.js';
 
@@ -18,7 +19,7 @@ const inFrame = (() => { try { return window.self !== window.top; } catch { retu
 
 const S = {
   tab: 'present', explode: 0, cutH: 1, cutZ: 1, style: 'real', opacity: 1, units: 'm', unitsForced: false,
-  hour: 15, month: new Date().getMonth() + 1, lat: -6.2, north: 0, grid: true, tool: null, edge: 'front',
+  hour: 15, month: new Date().getMonth() + 1, lat: -6.2, north: 0, grid: true, tool: null, edge: 'front', quality: 'auto', tris: 0,
 };
 
 // ---------- Renderer & scene ----------
@@ -26,6 +27,7 @@ const view = $('view');
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
+renderer.shadowMap.autoUpdate = false; // bayangan dihitung ulang hanya saat ada perubahan
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.localClippingEnabled = true;
@@ -46,6 +48,13 @@ camera.position.set(18, 11, 22);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.maxPolarAngle = Math.PI * 0.495;
+// Render hanya saat ada perubahan, supaya HP tidak panas dan tetap lancar.
+let activeUntil = 0;
+function invalidate(ms = 1200) { activeUntil = Math.max(activeUntil, performance.now() + ms); }
+function shadowDirty() { renderer.shadowMap.needsUpdate = true; invalidate(); }
+controls.addEventListener('change', () => invalidate());
+for (const ev of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'input', 'change', 'click', 'touchstart'])
+  addEventListener(ev, () => invalidate(), { capture: true, passive: true });
 
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -122,9 +131,11 @@ function applyLook() {
   }
   model.traverse((o) => { if (o.userData.isEdge) o.visible = edges; });
   edgeMat.color.setHex(S.opacity < 0.6 ? ACCENT : 0x24262a);
+  shadowDirty();
 }
 
 const planeH = new THREE.Plane(), planeZ = new THREE.Plane();
+let lastClipSig = '';
 function updateClip() {
   clipPlanes.length = 0;
   const size = box.getSize(new V3());
@@ -137,6 +148,8 @@ function updateClip() {
     clipPlanes.push(planeZ);
   }
   if (clipPlanes.length !== clipCount) { clipCount = clipPlanes.length; tracked.forEach((m) => (m.needsUpdate = true)); }
+  const sig = clipPlanes.map((p) => p.constant.toFixed(4) + p.normal.toArray().map((v) => v.toFixed(3)).join()).join('|');
+  if (sig !== lastClipSig) { lastClipSig = sig; shadowDirty(); }
 }
 
 // ---------- Model loading ----------
@@ -144,7 +157,7 @@ function disposeTree(o) {
   o.traverse((n) => {
     if (n.geometry) n.geometry.dispose();
     const ms = n.userData?.baseMat ? [].concat(n.userData.baseMat) : [];
-    ms.forEach((m) => { for (const k in m) if (m[k]?.isTexture) m[k].dispose(); m.dispose(); tracked.delete(m); });
+    ms.forEach((m) => { if (!m?.isMaterial) return; for (const k in m) if (m[k]?.isTexture) m[k].dispose(); m.dispose(); tracked.delete(m); });
   });
 }
 
@@ -157,6 +170,9 @@ function setModel(obj, name) {
   S.cutH = 1; S.cutZ = 1; syncInputs('cutH', 1); syncInputs('cutZ', 1); syncInputs('explode', 0);
   model = obj; modelName = name || 'Model';
   $('mname').textContent = modelName;
+  mergeInfo = null;
+  let meshCount = 0; model.traverse((o) => { if (o.isMesh) meshCount++; });
+  if ($('mergeChk').checked && meshCount > 200) { try { mergeInfo = mergeStatic(model); } catch (e) { console.warn('Gabung objek gagal', e); } }
   model.traverse((o) => {
     if (o.isMesh) {
       o.castShadow = o.receiveShadow = true;
@@ -268,12 +284,17 @@ function finishLoad(root, name, fileMB) {
   try { setModel(root, name); }
   catch (e) { if (prev && prev !== root) { try { setModel(buildDemoHouse(), 'Rumah contoh'); } catch { /* abaikan */ } } throw e; }
   hideLoading();
+  S.tris = tris;
+  if (S.quality === 'auto') applyQuality('auto');
   const size = box.getSize(new V3()), md = Math.max(size.x, size.y, size.z);
-  $('modelStat').textContent = `${meshes.toLocaleString('id-ID')} objek, ${Math.round(tris).toLocaleString('id-ID')} segitiga${fileMB ? ', ' + fileMB.toFixed(1) + ' MB' : ''}. Satuan dianggap ${UNIT_NAME[S.units]}.`;
+  $('modelStat').textContent = `${meshes.toLocaleString('id-ID')} objek${mergeInfo ? ` (digabung jadi ${mergeInfo.after.toLocaleString('id-ID')} agar ringan)` : ''}, ${Math.round(tris).toLocaleString('id-ID')} segitiga${fileMB ? ', ' + fileMB.toFixed(1) + ' MB' : ''}. Satuan dianggap ${UNIT_NAME[S.units]}.`;
+  if (fileMB > 25) $('compressHint').textContent = `File ${fileMB.toFixed(0)} MB cukup berat untuk HP. Coba "Kompres model ini" di bawah.`;
+  else $('compressHint').textContent = '';
   let msg = `Model dimuat: ${name}, ${size.x.toFixed(1)} × ${size.z.toFixed(1)} m, tinggi ${size.y.toFixed(1)} m (satuan dianggap ${UNIT_NAME[S.units]}).`;
   if (md < 1 || md > 500) msg += ' Ukuran ini tampak janggal. Ganti "Satuan file" di panel bila perlu.';
+  invalidate(2000);
   toast(msg, 9000);
-  if (matchMedia('(max-width: 760px)').matches) $('panel').classList.add('min');
+  if (window.matchMedia?.('(max-width: 760px)')?.matches) $('panel').classList.add('min');
 }
 
 function loadError(e) {
@@ -332,6 +353,7 @@ async function loadFiles(fileList) {
     return;
   }
   const main = files[i], kind = kinds[i], mb = main.size / 1048576;
+  lastSource = kind === 'glb' ? main : null; lastName = main.name.replace(/\.[a-z0-9]{2,5}$/i, '') || 'model';
   const name = main.name.replace(/\.[a-z0-9]{2,5}$/i, '') || 'Model';
   showLoading(`Membuka ${main.name} (${mb.toFixed(1)} MB)…`);
   if (mb > 80) toast(`File besar (${mb.toFixed(0)} MB). HP bisa kehabisan memori; kecilkan model bila gagal.`, 8000);
@@ -369,14 +391,175 @@ async function loadFromURL(url) {
       else showLoading(`Memuat model… ${(ev.loaded / 1048576).toFixed(1)} MB`);
     });
     finishLoad(gltf.scene || gltf.scenes?.[0], name);
+    lastSource = url; lastName = name || 'model';
   } catch (e) { loadError(e); }
   finally { stopWatchdog(); }
+}
+
+// ---------- Performa: gabung objek, kualitas, kompres ----------
+let mergeInfo = null, lastSource = null, lastName = 'model', optimized = null;
+const NOMERGE = /^(acuan|footprint|reference|denah_acuan)/i;
+
+// Gabungkan mesh dengan material sama di dalam tiap bagian (lantai/atap/...) supaya jumlah draw call turun drastis.
+function mergeStatic(root) {
+  const ps = findParts(root);
+  const containers = ps.map((p) => p.node).filter((n) => n !== root);
+  const jobs = containers.map((c) => ({ c, skip: new Set() }));
+  jobs.push({ c: root, skip: new Set(containers) });
+  root.updateMatrixWorld(true);
+  let before = 0;
+  for (const { c, skip } of jobs) {
+    const inv = c.matrixWorld.clone().invert();
+    const groups = new Map();
+    const walkTree = (o, blocked) => {
+      if (o !== c && skip.has(o)) return;
+      const nb = blocked || NOMERGE.test(o.name || '');
+      if (o.isMesh) {
+        before++;
+        const g = o.geometry;
+        if (!nb && !o.isInstancedMesh && !o.isSkinnedMesh && !o.morphTargetInfluences && !Array.isArray(o.material) && !o.children.length && g?.attributes?.position) {
+          const sig = Object.keys(g.attributes).sort().map((k) => k + g.attributes[k].itemSize + (g.attributes[k].normalized ? 'n' : '') + g.attributes[k].array.constructor.name + (g.attributes[k].isInterleavedBufferAttribute ? 'i' : '')).join(',')
+            + (g.index ? 'I' : 'N') + Object.keys(g.morphAttributes).length + (o.matrixWorld.determinant() < 0 ? '-' : '+');
+          const key = o.material.uuid + '|' + sig;
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(o);
+        }
+      }
+      for (const ch of [...o.children]) walkTree(ch, nb);
+    };
+    walkTree(c, false);
+    for (const list of groups.values()) {
+      if (list.length < 2) continue;
+      const geos = list.map((o) => {
+        const g = o.geometry.clone();
+        g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld));
+        return g;
+      });
+      let merged = null;
+      try { merged = mergeGeometries(geos, false); } catch { merged = null; }
+      geos.forEach((g) => g.dispose());
+      if (!merged) continue;
+      const m = new THREE.Mesh(merged, list[0].material);
+      m.name = (list[0].name || 'objek') + '_gabungan';
+      c.add(m);
+      for (const o of list) o.parent.remove(o);
+    }
+  }
+  let after = 0; root.traverse((o) => { if (o.isMesh) after++; });
+  return { before, after };
+}
+
+const QUALITY = { low: { pr: 1, shadow: 0 }, mid: { pr: 1.5, shadow: 1024 }, high: { pr: 2, shadow: 2048 } };
+const coarse = window.matchMedia?.('(pointer: coarse)')?.matches;
+function applyQuality(q) {
+  S.quality = q;
+  const key = q !== 'auto' ? q : coarse ? (S.tris > 1.2e6 ? 'low' : 'mid') : (S.tris > 4e6 ? 'mid' : 'high');
+  const c = QUALITY[key];
+  renderer.setPixelRatio(Math.min(devicePixelRatio, c.pr));
+  const on = c.shadow > 0;
+  if (renderer.shadowMap.enabled !== on) {
+    renderer.shadowMap.enabled = on; sun.castShadow = on;
+    scene.traverse((o) => { if (o.material) [].concat(o.material).forEach((m) => (m.needsUpdate = true)); });
+  }
+  if (on && sun.shadow.mapSize.x !== c.shadow) { sun.shadow.mapSize.set(c.shadow, c.shadow); sun.shadow.map?.dispose(); sun.shadow.map = null; }
+  $('qualityInfo').textContent = q === 'auto' ? `Otomatis memilih: ${{ low: 'ringan', mid: 'normal', high: 'tinggi' }[key]}.` : '';
+  onResize(); shadowDirty();
+}
+
+// Kecilkan tekstur di browser (dipakai oleh optimizer). Hasil: WebP bila bisa, kalau tidak JPEG/PNG.
+async function resizeImage(bytes, mime, max) {
+  const bmp = await createImageBitmap(new Blob([bytes], { type: mime }));
+  const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const ctx = cv.getContext('2d');
+  ctx.drawImage(bmp, 0, 0, w, h); bmp.close?.();
+  let alpha = false;
+  if (mime !== 'image/jpeg') { const d = ctx.getImageData(0, 0, w, h).data; for (let i = 3; i < d.length; i += 28) if (d[i] < 250) { alpha = true; break; } }
+  const toBlob = (type, q) => new Promise((r) => cv.toBlob(r, type, q));
+  let out = await toBlob('image/webp', 0.85);
+  if (!out || out.type !== 'image/webp') out = await toBlob(alpha ? 'image/png' : 'image/jpeg', 0.85);
+  if (!out) return null;
+  return { data: new Uint8Array(await out.arrayBuffer()), mime: out.type };
+}
+
+const fmtMB = (b) => (b / 1048576).toFixed(b < 1048576 * 10 ? 2 : 1) + ' MB';
+async function sourceBytes() {
+  if (lastSource instanceof Blob) return new Uint8Array(await lastSource.arrayBuffer());
+  if (typeof lastSource === 'string') return new Uint8Array(await (await fetch(lastSource)).arrayBuffer());
+  // Model dari format lain atau contoh: ekspor dulu ke GLB dengan material asli, tanpa explode dan garis tepi.
+  const ex = S.explode; setExplode(0, true);
+  const edges = []; model.traverse((o) => { if (o.userData.isEdge) edges.push(o); });
+  edges.forEach((e) => e.parent.remove(e));
+  const cur = [], uds = [];
+  model.traverse((o) => {
+    if (o.isMesh && o.userData.baseMat) { cur.push([o, o.material]); o.material = o.userData.baseMat; }
+    uds.push([o, o.userData]); o.userData = {}; // data internal viewer tidak ikut ke file
+  });
+  try { return new Uint8Array(await new GLTFExporter().parseAsync(model, { binary: true })); }
+  finally {
+    cur.forEach(([o, m]) => (o.material = m)); uds.forEach(([o, u]) => (o.userData = u));
+    model.userData.edgesBuilt = false; setExplode(ex, true); applyLook();
+  }
+}
+
+async function compressModel() {
+  if (!model) return;
+  const btn = $('compressBtn'); btn.disabled = true; $('saveBtn').hidden = true;
+  startWatchdog();
+  try {
+    showLoading('Menyiapkan model…');
+    const input = await sourceBytes();
+    const { optimizeGLB } = await import('./optimizer.js');
+    const r = await optimizeGLB(input, { maxTexture: +$('cTex').value, detail: $('cDetail').value, resizeImage, onProgress: (m) => showLoading(m) });
+    showLoading('Membuka hasil kompres…');
+    const loader = await makeGLTFLoader();
+    const buf = r.data.buffer.slice(r.data.byteOffset, r.data.byteOffset + r.data.byteLength);
+    const gltf = await loader.parseAsync(buf, '');
+    const units = S.units; S.unitsForced = true; S.units = units;
+    const name = lastName.replace(/-ringan$/, '') + '-ringan';
+    finishLoad(gltf.scene || gltf.scenes?.[0], name, r.data.byteLength / 1048576);
+    optimized = { data: r.data, name };
+    lastSource = new Blob([r.data], { type: 'model/gltf-binary' }); lastName = name;
+    const pct = Math.max(0, Math.round((1 - r.data.byteLength / input.byteLength) * 100));
+    $('compressInfo').textContent = `Ukuran file ${fmtMB(input.byteLength)} → ${fmtMB(r.data.byteLength)} (${pct}% lebih kecil). Segitiga ${r.before.tris.toLocaleString('id-ID')} → ${r.after.tris.toLocaleString('id-ID')}.${r.before.texBytes ? ` Tekstur ${fmtMB(r.before.texBytes)} → ${fmtMB(r.after.texBytes)}.` : ''}`;
+    $('saveBtn').hidden = false;
+    toast(`Model dikompres: ${fmtMB(input.byteLength)} → ${fmtMB(r.data.byteLength)}. Simpan file ringannya lewat tombol di panel.`, 9000);
+  } catch (e) {
+    console.error(e); hideLoading();
+    const msg = /WebAssembly|wasm/i.test(String(e?.message)) && inFrame
+      ? 'Kompres tidak bisa jalan di halaman Claude. Buka versi GitHub Pages untuk mengompres.'
+      : 'Kompres gagal: ' + (e?.message || e);
+    toast(msg, 12000); $('compressInfo').textContent = msg;
+  } finally { btn.disabled = false; stopWatchdog(); hideLoading(); }
+}
+
+async function saveOptimized() {
+  if (!optimized) return;
+  const file = optimized.name.replace(/[^\w\-]+/g, '_') + '.glb';
+  const claudeUse = window.claude?.use;
+  if (inFrame && claudeUse) {
+    const dl = await claudeUse('downloads');
+    if (!dl) { toast('Halaman ini tidak bisa menyimpan file. Buka versi GitHub Pages untuk mengunduh .glb ringan.', 9000); return; }
+    const { zipSync } = await import('three/addons/libs/fflate.module.js');
+    try {
+      await dl.save({ filename: file.replace(/\.glb$/, '') + '.zip', data: new Blob([zipSync({ [file]: optimized.data }, { level: 0 })]) });
+      toast('Tersimpan sebagai .zip. Ekstrak untuk mendapat file .glb.', 8000);
+    } catch (e) { if (e?.code !== 'declined') toast('Tidak bisa menyimpan: ' + (e?.message || e.code), 9000); }
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([optimized.data], { type: 'model/gltf-binary' }));
+  a.download = file; document.body.append(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 10000);
+  toast('File ' + file + ' diunduh. Unggah ke folder models/ di GitHub lalu bagikan link ?model=models/' + file, 10000);
 }
 
 // ---------- Explode & parts ----------
 function setExplode(v, silent) {
   S.explode = v;
   for (const p of parts) if (!p.static && p.base) p.node.position.copy(p.base).addScaledVector(p.dir, v * gap * p.idx);
+  shadowDirty();
   if (!silent) { sunDirty = true; syncInputs('explode', v); }
 }
 
@@ -427,6 +610,7 @@ function updateSun() {
     scene.background = night ? NIGHT_BG.clone() : DAY_BG.clone().lerp(new THREE.Color(0xf3d9b8), Math.max(0, 0.35 - day));
     ground.material.color.setHex(night ? 0x3a3e46 : 0xd3d5d8);
   }
+  shadowDirty();
   $('sunInfo').textContent = night ? 'Matahari di bawah horizon (malam)' : `Ketinggian matahari ${elevation.toFixed(0)}°`;
 }
 
@@ -644,6 +828,7 @@ async function startAR(mode) {
     });
   } catch (e) { $('arOverlay').hidden = true; return xrError(e); }
   xrMode = mode;
+  renderer.shadowMap.autoUpdate = true;
   renderer.xr.setReferenceSpaceType('local');
   await renderer.xr.setSession(session);
   scene.background = null; ground.visible = grid.visible = false; shadowCatcher.visible = true;
@@ -734,6 +919,7 @@ function composeStage() {
   const m = ar.base.clone().multiply(n);
   m.decompose(stage.position, stage.quaternion, stage.scale);
   stage.updateMatrixWorld(true);
+  shadowDirty();
 }
 function rePlace() {
   ar.placed = false; stage.visible = false; clearPins();
@@ -770,6 +956,7 @@ function arFrame(frame) {
 function onXREnd() {
   const was = xrMode;
   xrMode = null;
+  renderer.shadowMap.autoUpdate = false; shadowDirty();
   if (ar.anchor) { try { ar.anchor.delete(); } catch { /* abaikan */ } }
   ar.hitSrc = null; ar.lastHit = null; ar.anchor = null; ar.placed = false;
   clearPins(); reticle.visible = false; vrMarker.visible = false;
@@ -828,6 +1015,7 @@ async function startVR() {
   try { session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'] }); }
   catch (e) { return xrError(e); }
   xrMode = 'vr'; vr.maket = false; vr.target = S.explode;
+  renderer.shadowMap.autoUpdate = true;
   renderer.xr.setReferenceSpaceType('local-floor');
   await renderer.xr.setSession(session);
   vr.baseRef = renderer.xr.getReferenceSpace();
@@ -935,7 +1123,10 @@ $('noteForm').addEventListener('submit', (e) => { e.preventDefault(); $('noteSav
 
 $('openBtn').addEventListener('click', () => $('file').click());
 $('file').addEventListener('change', (e) => { if (e.target.files.length) loadFiles(e.target.files); e.target.value = ''; });
-$('demoBtn').addEventListener('click', () => { S.unitsForced = false; setModel(buildDemoHouse(), 'Rumah contoh'); });
+$('demoBtn').addEventListener('click', () => { S.unitsForced = false; lastSource = null; lastName = 'rumah-contoh'; setModel(buildDemoHouse(), 'Rumah contoh'); invalidate(); });
+$('quality').addEventListener('change', (e) => applyQuality(e.target.value));
+$('compressBtn').addEventListener('click', compressModel);
+$('saveBtn').addEventListener('click', saveOptimized);
 $('shareBtn').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(location.href); toast('Link disalin.' + (modelName !== 'Rumah contoh' && !new URLSearchParams(location.search).get('model') ? ' Catatan: model dari file lokal tidak ikut di link. Simpan di folder models/ lalu pakai ?model=models/nama.glb' : '')); }
   catch { toast('Tidak bisa menyalin. Link: ' + location.href, 8000); }
@@ -1006,11 +1197,12 @@ addEventListener('drop', (e) => { e.preventDefault(); dragN = 0; $('drop').hidde
 
 // Toast & loading
 let toastT = 0;
-function toast(msg, ms = 4000) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms); }
+function toast(msg, ms = 4000) { invalidate(); const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms); }
 function showLoading(msg) { $('loading').hidden = false; $('loading').textContent = msg; }
 function hideLoading() { $('loading').hidden = true; }
 
 function onResize() {
+  invalidate();
   if (renderer.xr.isPresenting) return;
   const w = view.clientWidth, h = view.clientHeight;
   renderer.setSize(w, h); camera.aspect = w / Math.max(1, h); camera.updateProjectionMatrix();
@@ -1030,6 +1222,8 @@ function render(t, frame) {
     if (tween.t >= 1) tween = null;
   }
   if (walk.on) walkStep(dt); else if (!renderer.xr.isPresenting) controls.update();
+  const busy = renderer.xr.isPresenting || tween || walk.on || sunDirty || renderer.shadowMap.needsUpdate || performance.now() < activeUntil;
+  if (!busy) return;
   stage.updateMatrixWorld(true);
   updateClip();
   if (sunDirty) updateSun();
@@ -1040,6 +1234,9 @@ function render(t, frame) {
 // ---------- Start ----------
 onResize();
 setModel(buildDemoHouse(), 'Rumah contoh');
+lastName = 'rumah-contoh';
+applyQuality('auto');
+invalidate(2000);
 updateReadouts();
 checkXR();
 renderer.setAnimationLoop(render);

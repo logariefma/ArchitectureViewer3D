@@ -222,6 +222,21 @@ addEventListener('error', function (e) {
       <label>Satuan file<select id="units"><option value="m">Meter</option><option value="cm">Sentimeter</option><option value="mm">Milimeter</option><option value="in">Inci</option><option value="ft">Kaki</option></select></label>
       <label>Contoh<button class="btn" type="button" id="demoBtn">Rumah contoh</button></label>
     </div>
+    <label class="chk"><input type="checkbox" id="mergeChk" checked><span>Gabung objek saat membuka (lebih ringan)</span></label>
+    <div class="grid2">
+      <label>Kualitas tampilan<select id="quality"><option value="auto">Otomatis</option><option value="low">Ringan (tanpa bayangan)</option><option value="mid">Normal</option><option value="high">Tinggi</option></select></label>
+    </div>
+    <p class="hint" id="qualityInfo"></p>
+
+    <h3>Kompres model</h3>
+    <p class="hint" id="compressHint"></p>
+    <div class="grid2">
+      <label>Tekstur maksimum<select id="cTex"><option value="1024">1024 px (paling ringan)</option><option value="2048" selected>2048 px</option><option value="0">Tidak diubah</option></select></label>
+      <label>Kurangi detail<select id="cDetail"><option value="none">Tidak</option><option value="medium" selected>Sedang</option><option value="strong">Kuat</option></select></label>
+    </div>
+    <button class="btn pri wide" type="button" id="compressBtn">Kompres model ini</button>
+    <p class="hint" id="compressInfo">Menghapus data ganda, menggabung objek, mengecilkan tekstur, dan memampatkan geometri. Grup lantai dan catatan tetap utuh.</p>
+    <button class="btn wide" type="button" id="saveBtn" hidden>Simpan .glb ringan</button>
     <p class="hint">Buka file .glb (juga bisa .gltf, .fbx, .obj) dari komputer atau HP, atau seret file ke layar. File hanya dibuka di perangkat ini, tidak diunggah.</p>
     <p class="hint" id="xrInfo">Memeriksa dukungan AR/VR…</p>
   </aside>

@@ -9,6 +9,7 @@ Semua file di folder ini cukup di-hosting apa adanya, tanpa build.
 - `app.js` viewer three.js, WebXR (AR meja, AR lahan 1:1, VR), alat ukur, catatan, potongan, matahari
 - `core.js` logika deteksi lantai, posisi matahari, penyelarasan dua titik
 - `house.js` rumah contoh 2 lantai
+- `optimizer.js` kompres model di browser (memakai `vendor/gltf-transform.vendor.js`)
 - `models/` (buat sendiri) tempat file .glb proyek
 
 ## Fitur
@@ -79,6 +80,20 @@ Arah depan bangunan = sumbu +Z glTF (di Blender: -Y). Sisi acuan di mode lahan b
 
 Format yang bisa dibuka: .glb (disarankan), .gltf (pilih semua file pendukungnya sekaligus), .fbx, .obj.
 Bila model tidak tampil: cek pesan di panel (jumlah objek, ukuran, satuan). Viewer otomatis memusatkan model, menebak satuan, dan menampilkan sisi belakang permukaan (normal terbalik dari SketchUp).
+
+## Model berat (lebih dari 30 MB)
+
+Di viewer (panel Model):
+- **Gabung objek saat membuka**: objek dengan material sama di tiap lantai digabung, jumlah draw call turun drastis.
+- **Kualitas tampilan**: Ringan (tanpa bayangan, resolusi 1x) untuk HP lama; Otomatis memilih sesuai perangkat dan jumlah segitiga.
+- **Kompres model ini**: hapus data ganda, gabung objek, kurangi detail (Sedang/Kuat), kecilkan tekstur ke 1024/2048 px (WebP), lalu mampatkan geometri (Meshopt). Grup lantai dan catatan tetap utuh. Lalu **Simpan .glb ringan** dan unggah ke `models/` untuk klien.
+  Kompres file besar sebaiknya di laptop (Chrome), karena HP bisa kehabisan memori.
+
+Sebelum ekspor dari software:
+- Hapus objek tak terlihat (furnitur detail, vegetasi 3D berat, tulangan, baut); ganti pohon 3D dengan versi ringan.
+- Blender: modifier **Decimate** untuk objek organik; ekspor glTF dengan **Compression** (Draco) atau pakai hasil Meshopt dari viewer ini.
+- Tekstur cukup 1024–2048 px; foto 4K/8K sangat memperberat file.
+- Online: gltf.report (seret file, pilih script optimize, unduh hasil). CLI: `npx @gltf-transform/cli optimize input.glb output.glb --compress meshopt --texture-compress webp --texture-size 2048`.
 
 Tips ukuran: usahakan di bawah 30–50 MB untuk HP. Kurangi poligon (furnitur, vegetasi), kecilkan tekstur ke 1–2K. Kompresi Draco didukung di versi hosting.
 
